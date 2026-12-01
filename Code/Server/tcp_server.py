@@ -6,10 +6,11 @@ import struct
 import queue
 
 class TCPServer:
-    def __init__(self):
+    def __init__(self, on_disconnect=None):
         # Initialize server and client sockets
         self.server_socket = None
         self.client_sockets = {}
+        self.on_disconnect = on_disconnect
         # Message queue for incoming messages
         self.message_queue = queue.Queue()
         # Maximum number of clients allowed
@@ -73,7 +74,7 @@ class TCPServer:
                             except UnicodeDecodeError:
                                 self.remove_client(s)
                             else:
-                                self.message_queue.put((client_address, message))
+                                self.message_queue.put((s, client_address, message))
                         else:
                             # Remove the client if no data is received
                             client_address = self.client_sockets[s]
@@ -135,6 +136,8 @@ class TCPServer:
             del self.client_sockets[client_socket]
             client_socket.close()
             self.active_connections -= 1
+            if self.on_disconnect is not None:
+                self.on_disconnect()
 
     def close(self):
         # Close the server and all client connections
@@ -172,7 +175,7 @@ if __name__ == "__main__":
         while True:
             # Process incoming messages
             while not server.message_queue.empty():
-                client_address, message = server.message_queue.get()
+                _, client_address, message = server.message_queue.get()
                 print(f"Received message from {client_address}: {message}")
                 server.send_to_client(client_address, message)
     except KeyboardInterrupt:

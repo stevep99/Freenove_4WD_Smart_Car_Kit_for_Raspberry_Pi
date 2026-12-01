@@ -17,6 +17,7 @@ from server import Server
 class CarServer:
     def __init__(self):
         self.stop_event = threading.Event()
+        self.motion_lock = threading.Lock()
         self.worker_failed = False
         self.workers = []
         self.rotation_stop = threading.Event()
@@ -37,8 +38,6 @@ class CarServer:
         from car import Car
         from led import Led
 
-        self.tcp_server = Server(bind_address)
-        resources.callback(self.tcp_server.stop_tcp_servers)
         self.led = Led(interactive=False)
         resources.callback(self.led.colorBlink, 0)
         self.led.colorBlink(0)
@@ -49,6 +48,8 @@ class CarServer:
         resources.callback(self.buzzer.set_state, False)
         self.camera = Camera(stream_size=(400, 300))
         resources.callback(self.camera.close)
+        self.tcp_server = Server(bind_address, on_command_disconnect=self.on_command_disconnect)
+        resources.callback(self.tcp_server.stop_tcp_servers)
         self.tcp_server.start_tcp_servers()
         resources.callback(self.stop_workers)
         for name, target in (
@@ -84,7 +85,15 @@ class CarServer:
         self.rotation_stop.set()
         for worker in self.workers:
             worker.join()
-        self.stop_rotation()
+        with self.motion_lock:
+            self.stop_rotation()
+
+    def on_command_disconnect(self):
+        with self.motion_lock:
+            self.car_mode = 1
+            self.stop_rotation()
+            self.car.motor.set_motor_model(0, 0, 0, 0)
+        logging.info("Command client disconnected; car stopped")
 
     def send_sonic_data(self):
         if time.time() - self.send_sonic_data_time > 0.5:
@@ -124,15 +133,17 @@ class CarServer:
         commands = self.tcp_server.read_data_from_command_server()
         while not self.stop_event.is_set():
             try:
-                _, message = commands.get(timeout=0.1)
+                client, _, message = commands.get(timeout=0.1)
             except Empty:
                 continue
             for command in message.strip().split("\n"):
                 if self.stop_event.is_set():
                     return
-                self.handle_command(command)
+                if client not in self.tcp_server.command_server.client_sockets:
+                    break
+                self.handle_command(command, client)
 
-    def handle_command(self, msg):
+    def handle_command(self, msg, client):
         self.cmd_parse.parse(msg)
         cmd = self.cmd_parse.command_string
         values = self.cmd_parse.int_parameter
@@ -154,14 +165,20 @@ class CarServer:
                 self.car.servo.set_servo_pwm(str(values[0]), values[1])
             except ValueError as exc:
                 logging.warning("Invalid servo command: %s", exc)
-        elif cmd in (self.command.CMD_MOTOR, self.command.CMD_M_MOTOR, self.command.CMD_CAR_ROTATE):
-            if len(values) >= 4 and None not in values[:4]:
-                self.drive(cmd, values[:4])
-        elif cmd == self.command.CMD_MODE and values and values[0] in range(4):
-            self.stop_rotation()
-            self.car_mode = values[0] + 1
-            if self.car_mode == 1:
-                self.car.motor.set_motor_model(0, 0, 0, 0)
+        elif cmd in (self.command.CMD_MOTOR, self.command.CMD_M_MOTOR,
+                     self.command.CMD_CAR_ROTATE, self.command.CMD_MODE):
+            with self.motion_lock:
+                # Recheck after acquiring the lock. A queued command can outlive its socket.
+                if client not in self.tcp_server.command_server.client_sockets:
+                    return
+                if cmd == self.command.CMD_MODE:
+                    if values and values[0] in range(4):
+                        self.stop_rotation()
+                        self.car_mode = values[0] + 1
+                        if self.car_mode == 1:
+                            self.car.motor.set_motor_model(0, 0, 0, 0)
+                elif len(values) >= 4 and None not in values[:4]:
+                    self.drive(cmd, values[:4])
 
     def drive(self, cmd, duty):
         self.car_mode = 1
@@ -189,13 +206,17 @@ class CarServer:
 
     def run_car(self):
         while not self.stop_event.is_set():
-            if self.car_mode == 2:
-                self.car.mode_light()
+            with self.motion_lock:
+                mode = self.car_mode
+                if mode == 2:
+                    self.car.mode_light()
+                elif mode == 3:
+                    self.car.mode_infrared()
+                elif mode == 4:
+                    self.car.mode_ultrasonic()
+            if mode == 2:
                 self.send_light_data()
-            elif self.car_mode == 3:
-                self.car.mode_infrared()
-            elif self.car_mode == 4:
-                self.car.mode_ultrasonic()
+            elif mode == 4:
                 self.send_sonic_data()
             self.stop_event.wait(0.01)
 

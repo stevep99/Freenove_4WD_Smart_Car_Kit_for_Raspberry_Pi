@@ -5,10 +5,10 @@ from contextlib import ExitStack
 from tcp_server import TCPServer  # Import the TCPServer class from the tcp_server module
 
 class Server:
-    def __init__(self, bind_address=None):
+    def __init__(self, bind_address=None, on_command_disconnect=None):
         """Initialize the TankServer class."""
         self.ip_address = bind_address if bind_address is not None else self.get_interface_ip()
-        self.command_server = TCPServer()          # Initialize the command server
+        self.command_server = TCPServer(on_disconnect=on_command_disconnect)
         self.video_server = TCPServer()            # Initialize the video server
         self.command_server_is_busy = False        # Flag to indicate whether the command server is busy
         self.video_server_is_busy = False          # Flag to indicate whether the video server is busy
@@ -115,13 +115,13 @@ if __name__ == '__main__':
         while True:
             cmd_queue = server.read_data_from_command_server()  # Get the command server's message queue
             if cmd_queue.qsize() > 0:  # Check if there are messages in the queue
-                client_address, message = cmd_queue.get()  # Get a message from the queue
+                _, client_address, message = cmd_queue.get()  # Get a message from the queue
                 print(client_address, message)  # Print the client address and message
                 server.send_data_to_command_client(message, client_address)  # Send the message back to the client
 
             video_queue = server.read_data_from_video_server()  # Get the video server's message queue
             if video_queue.qsize() > 0:  # Check if there are messages in the queue
-                client_address, message = video_queue.get()  # Get a message from the queue
+                _, client_address, message = video_queue.get()  # Get a message from the queue
                 print(client_address, message)  # Print the client address and message
                 server.send_data_to_video_client(message, client_address)  # Send the message back to the client
 
