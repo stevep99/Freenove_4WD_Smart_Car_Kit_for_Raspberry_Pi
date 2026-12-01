@@ -7,9 +7,15 @@ class ParameterManager:
     # Define the default parameter file name
     PARAM_FILE = 'params.json'
 
-    def __init__(self):
-        # Initialize the file path to the default parameter file
-        if self.file_exists() == False or self.validate_params() == False:
+    def __init__(self, *, interactive=True, configure=False):
+        if configure:
+            self.deal_with_param()
+        elif not self.validate_params():
+            if not interactive:
+                raise ValueError(
+                    f"Missing or invalid {os.path.abspath(self.PARAM_FILE)}. "
+                    "Run python3 main.py --configure from the server directory."
+                )
             self.deal_with_param()
 
     def file_exists(self, file_path: str = PARAM_FILE) -> bool:
@@ -139,8 +145,7 @@ class ParameterManager:
 
 if __name__ == '__main__':
     # Entry point of the script
-    manager = ParameterManager()
-    manager.deal_with_param()
+    manager = ParameterManager(configure=True)
     if manager.file_exists("params.json") and manager.validate_params("params.json"):
         connect_version = manager.get_connect_version()
         print(f"Connect Version: {connect_version}.0")

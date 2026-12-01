@@ -72,11 +72,12 @@ class Camera:
             except Exception as e:
                 print(f"Error stopping stream: {e}")       # Print error message if stopping fails
 
-    def get_frame(self) -> bytes:
+    def get_frame(self, timeout: float = None):
         """Get the current frame from the streaming output."""
         with self.streaming_output.condition:
-            self.streaming_output.condition.wait()         # Wait for a new frame to be available
-            return self.streaming_output.frame             # Return the current frame
+            if self.streaming_output.condition.wait(timeout):
+                return self.streaming_output.frame
+            return None
 
     def save_video(self, filename: str, duration: int = 10) -> None:
         """Save a video for the specified duration."""

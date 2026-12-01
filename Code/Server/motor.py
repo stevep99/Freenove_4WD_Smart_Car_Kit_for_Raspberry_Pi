@@ -75,8 +75,10 @@ class Ordinary_Car:
         self.right_lower_wheel(direction * duty4)
 
     def close(self):
-        self.set_motor_model(0,0,0,0)
-        self.pwm.close()
+        try:
+            self.set_motor_model(0, 0, 0, 0)
+        finally:
+            self.pwm.close()
 
 if __name__=='__main__':
     PWM = Ordinary_Car()          

@@ -68,20 +68,20 @@ class TCPServer:
                         data = s.recv(1024)
                         if data:
                             client_address = self.client_sockets[s]
-                            self.message_queue.put((client_address, data.decode('utf-8')))
+                            try:
+                                message = data.decode('utf-8')
+                            except UnicodeDecodeError:
+                                self.remove_client(s)
+                            else:
+                                self.message_queue.put((client_address, message))
                         else:
                             # Remove the client if no data is received
                             client_address = self.client_sockets[s]
                             print(client_address, "disconnected")
                             self.remove_client(s)
                     except OSError as e:
-                        if e.errno == 9 or e.errno == 32:
-                            # Handle broken pipe errors
-                            client_address = self.client_sockets[s]
-                            print(client_address, "disconnected")
-                            self.remove_client(s)
-                        else:
-                            print(f"Unexpected error: {e}")
+                        print(f"Client receive failed: {e}")
+                        self.remove_client(s)
             for s in exceptional:
                 # Handle exceptional conditions
                 client_address = self.client_sockets[s]
@@ -95,7 +95,7 @@ class TCPServer:
 
     def send_to_all_client(self, message):
         # Send a message to all connected clients
-        for client_socket in list(self.client_sockets.keys()):
+        for client_socket, address in list(self.client_sockets.items()):
             try:
                 if isinstance(message, str):
                     encoded_message = message.encode('utf-8')
@@ -103,12 +103,12 @@ class TCPServer:
                     encoded_message = message
                 client_socket.sendall(encoded_message)
             except socket.error as e:
-                print(f"Error sending data to {self.client_sockets[client_socket]}: {e}")
-                self.remove_client(client_socket)
+                print(f"Error sending data to {address}: {e}")
+                self.shutdown_client(client_socket)
 
     def send_to_client(self, client_address, message):
         # Send a message to a specific client
-        for client_socket, addr in self.client_sockets.items():
+        for client_socket, addr in list(self.client_sockets.items()):
             if addr == client_address:
                 try:
                     if isinstance(message, str):
@@ -118,9 +118,16 @@ class TCPServer:
                     client_socket.sendall(encoded_message)
                 except socket.error as e:
                     print(f"Error sending data to {client_address}: {e}")
-                    self.remove_client(client_socket)
+                    self.shutdown_client(client_socket)
                 return
         print(f"Client at {client_address} not found.")
+
+    def shutdown_client(self, client_socket):
+        # Wake select so the listener thread can remove and close the socket.
+        try:
+            client_socket.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
 
     def remove_client(self, client_socket):
         # Remove a client from the server
@@ -131,14 +138,19 @@ class TCPServer:
 
     def close(self):
         # Close the server and all client connections
-        self.stop_pipe()
+        if self.stop_pipe_w.fileno() == -1:
+            return
         if self.accept_thread is not None:
+            self.stop_pipe()
             self.accept_thread.join()
         if self.server_socket is not None:
             self.server_socket.close()
         for s in list(self.client_sockets):
             s.close()
         self.client_sockets.clear()
+        self.active_connections = 0
+        self.stop_pipe_r.close()
+        self.stop_pipe_w.close()
         print("Server stopped.")
 
     def get_client_ips(self):

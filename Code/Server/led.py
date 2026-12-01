@@ -5,10 +5,10 @@ from rpi_ledpixel import Freenove_RPI_WS281X
 from spi_ledpixel import Freenove_SPI_LedPixel
 
 class Led:
-    def __init__(self):
+    def __init__(self, *, interactive=True):
         """Initialize the Led class and set up LED strip based on PCB and Raspberry Pi versions."""
         # Initialize the ParameterManager instance
-        self.param = ParameterManager()
+        self.param = ParameterManager(interactive=interactive)
         # Get the Connect version from the parameter file
         self.connect_version = self.param.get_connect_version()
         # Get the Raspberry Pi version from the parameter file

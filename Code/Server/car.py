@@ -1,3 +1,6 @@
+from contextlib import ExitStack
+from threading import Event
+
 from ultrasonic import Ultrasonic
 from motor import Ordinary_Car
 from servo import Servo
@@ -7,7 +10,7 @@ import time
 import math
 
 class Car:
-    def __init__(self):
+    def __init__(self, *, interactive=True):
         self.servo = None
         self.sonic = None
         self.motor = None
@@ -18,7 +21,12 @@ class Car:
         self.car_sonic_servo_dir = 1
         self.car_sonic_distance = [30, 30, 30]
         self.time_compensate = 3 #Depend on your own car,If you want to get the best out of the rotation mode, change the value by experimenting.
-        self.start()
+        self.interactive = interactive
+        try:
+            self.start()
+        except Exception:
+            self.close()
+            raise
     def start(self):  
         if self.servo is None:
             self.servo = Servo()
@@ -26,17 +34,24 @@ class Car:
             self.sonic = Ultrasonic()
         if self.motor is None:
             self.motor = Ordinary_Car()
+            self.motor.set_motor_model(0, 0, 0, 0)
         if self.infrared is None:
             self.infrared = Infrared()
         if self.adc is None:
-            self.adc = ADC() 
+            self.adc = ADC(interactive=self.interactive)
 
     def close(self):
-        self.motor.set_motor_model(0,0,0,0)
-        self.sonic.close()
-        self.motor.close()
-        self.infrared.close()
-        self.adc.close_i2c()
+        with ExitStack() as resources:
+            if self.servo is not None:
+                resources.callback(self.servo.pwm_servo.close)
+            if self.adc is not None:
+                resources.callback(self.adc.close_i2c)
+            if self.infrared is not None:
+                resources.callback(self.infrared.close)
+            if self.sonic is not None:
+                resources.callback(self.sonic.close)
+            if self.motor is not None:
+                resources.callback(self.motor.close)
         self.servo = None
         self.sonic = None
         self.motor = None
@@ -122,10 +137,12 @@ class Car:
                 elif R > L :
                     self.motor.set_motor_model(1400,1400,-1200,-1200)
 
-    def mode_rotate(self, n):
+    def mode_rotate(self, n, stop_event=None):
+        if stop_event is None:
+            stop_event = Event()
         angle = n
         bat_compensate = 7.5 / (self.adc.read_adc(2) * (3 if self.adc.pcb_version == 1 else 2))
-        while True:
+        while not stop_event.is_set():
             W = 2000
             VY = int(2000 * math.cos(math.radians(angle)))
             VX = -int(2000 * math.sin(math.radians(angle)))
@@ -133,9 +150,8 @@ class Car:
             FL = VY + VX - W
             BL = VY - VX - W
             BR = VY + VX + W
-            print("rotating")
             self.motor.set_motor_model(FL, BL, FR, BR)
-            time.sleep(5*self.time_compensate*bat_compensate/1000)
+            stop_event.wait(5 * self.time_compensate * bat_compensate / 1000)
             angle -= 5
 
 def test_car_sonic():

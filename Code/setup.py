@@ -139,14 +139,14 @@ def config_file():
 
 def main():
     install_status = {
-        "python3-dev python3-pyqt5": False,
+        "python3-dev": False,
         "gpiozero": False,
         "numpy": False,
         "rpi-ws281x-python (custom install)": False
     }
 
     subprocess.run("sudo apt-get update", shell=True, check=True)
-    install_status["python3-dev python3-pyqt5"] = apt_install("python3-dev python3-pyqt5")
+    install_status["python3-dev"] = apt_install("python3-dev")
     install_status["gpiozero"] = check_and_install("gpiozero")
     install_status["numpy"] = check_and_install("numpy")
     install_status["rpi-ws281x-python (custom install)"] = custom_install("cd ./Libs/rpi-ws281x-python/library && sudo python3 setup.py install")
@@ -159,4 +159,4 @@ def main():
         print(f"\nSome libraries have not been installed yet: {', '.join(missing_libraries)}. Please run the script again.")
 
 if __name__ == "__main__":
-    main()  
+    main()

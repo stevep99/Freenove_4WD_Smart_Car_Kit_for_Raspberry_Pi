@@ -1,12 +1,13 @@
 import socket  # Import the socket module for network communication
 import fcntl   # Import the fcntl module for I/O control
 import struct  # Import the struct module for packing and unpacking data
+from contextlib import ExitStack
 from tcp_server import TCPServer  # Import the TCPServer class from the tcp_server module
 
 class Server:
-    def __init__(self):
+    def __init__(self, bind_address=None):
         """Initialize the TankServer class."""
-        self.ip_address = self.get_interface_ip()  # Get the IP address of the network interface
+        self.ip_address = bind_address if bind_address is not None else self.get_interface_ip()
         self.command_server = TCPServer()          # Initialize the command server
         self.video_server = TCPServer()            # Initialize the video server
         self.command_server_is_busy = False        # Flag to indicate whether the command server is busy
@@ -15,32 +16,31 @@ class Server:
     def get_interface_ip(self) -> str:
         """Get the IP address of the wlan0 interface."""
         try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)  # Create a UDP socket
-            ip = socket.inet_ntoa(fcntl.ioctl(
-                s.fileno(),
-                0x8915,  # SIOCGIFADDR
-                struct.pack('256s', b'wlan0'[:15])
-            )[20:24])
-            return ip
-        except Exception as e:
-            print(f"Error getting IP address: {e}")
-            return "127.0.0.1"  # Default to localhost if an error occurs
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                return socket.inet_ntoa(fcntl.ioctl(
+                    sock.fileno(), 0x8915, struct.pack('256s', b'wlan0')
+                )[20:24])
+        except OSError as exc:
+            raise RuntimeError("wlan0 has no IPv4 address. Check Wi-Fi or specify --bind-address.") from exc
 
     def start_tcp_servers(self, command_port: int = 5000, video_port: int = 8000, max_clients: int = 1, listen_count: int = 1) -> None:
         """Start the TCP servers on specified ports."""
         try:
             self.command_server.start(self.ip_address, command_port, max_clients, listen_count)  # Start the command server
             self.video_server.start(self.ip_address, video_port, max_clients, listen_count)      # Start the video server
-        except Exception as e:
-            print(f"Error starting TCP servers: {e}")
+        except Exception:
+            self.stop_tcp_servers()
+            raise
 
     def stop_tcp_servers(self) -> None:
         """Stop the TCP servers."""
-        try:
-            self.command_server.close()  # Close the command server
-            self.video_server.close()    # Close the video server
-        except Exception as e:
-            print(f"Error stopping TCP servers: {e}")
+        with ExitStack() as resources:
+            resources.callback(self.command_server.close)
+            resources.callback(self.video_server.close)
+
+    def listeners_running(self) -> bool:
+        return all(server.accept_thread is not None and server.accept_thread.is_alive()
+                   for server in (self.command_server, self.video_server))
 
     def set_command_server_busy(self, state: bool) -> None:
         """Set the busy state of the command server."""

@@ -3,22 +3,24 @@ import time  # Import the time module for sleep functionality
 from parameter import ParameterManager  # Import the ParameterManager class from the parameter module
 
 class ADC:
-    def __init__(self):
+    def __init__(self, *, interactive=True):
         """Initialize the ADC class."""
         self.I2C_ADDRESS = 0x48                                               # Set the I2C address of the ADC
         self.ADS7830_COMMAND = 0x84                                           # Set the command byte for ADS7830
-        self.parameter_manager = ParameterManager()                           # Create an instance of ParameterManager
+        self.parameter_manager = ParameterManager(interactive=interactive)
         self.pcb_version = self.parameter_manager.get_pcb_version()           # Get the PCB version
         self.adc_voltage_coefficient = 3.3 if self.pcb_version == 1 else 5.2  # Set the ADC voltage coefficient based on the PCB version
         self.i2c_bus = smbus.SMBus(1)                                         # Initialize the I2C bus
 
     def _read_stable_byte(self) -> int:
         """Read a stable byte from the ADC."""
-        while True:
+        deadline = time.monotonic() + 0.1
+        while time.monotonic() < deadline:
             value1 = self.i2c_bus.read_byte(self.I2C_ADDRESS)                 # Read the first byte from the ADC
             value2 = self.i2c_bus.read_byte(self.I2C_ADDRESS)                 # Read the second byte from the ADC
             if value1 == value2:
                 return value1                                                 # Return the value if both reads are the same
+        raise TimeoutError("ADC did not produce a stable reading")
 
     def read_adc(self, channel: int) -> float:
         """Read the ADC value for the specified channel using ADS7830."""
