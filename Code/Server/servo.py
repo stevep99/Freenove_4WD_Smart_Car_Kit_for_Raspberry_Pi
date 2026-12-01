@@ -1,5 +1,8 @@
 from pca9685 import PCA9685
 
+# Reverse the head's up/down movement on servo channel 1.
+REVERSE_HEAD_TILT = True
+
 class Servo:
     def __init__(self):
         self.pwm_frequency = 50
@@ -23,6 +26,8 @@ class Servo:
         angle = int(angle)
         if channel not in self.pwm_channel_map:
             raise ValueError(f"Invalid channel: {channel}. Valid channels are {list(self.pwm_channel_map.keys())}.")
+        if channel == '1' and REVERSE_HEAD_TILT:
+            angle = 180 - angle
         pulse = 2500 - int((angle + error) / 0.09) if channel == '0' else 500 + int((angle + error) / 0.09)
         self.pwm_servo.set_servo_pulse(self.pwm_channel_map[channel], pulse)
 
