@@ -27,6 +27,9 @@ class CarServer:
         self.led_parse = Message_Parse()
         self.queue_led = Queue()
         self.car_mode = 1
+        self.drive_client = None
+        self.drive_deadline = 0.0
+        self.expired_drive_client = None
         self.led_mode = 0
         self.send_sonic_data_time = time.time()
         self.send_light_data_time = time.time()
@@ -90,6 +93,8 @@ class CarServer:
 
     def on_command_disconnect(self):
         with self.motion_lock:
+            self.drive_client = None
+            self.expired_drive_client = None
             self.car_mode = 1
             self.stop_rotation()
             self.car.motor.set_motor_model(0, 0, 0, 0)
@@ -131,17 +136,79 @@ class CarServer:
 
     def receive_commands(self):
         commands = self.tcp_server.read_data_from_command_server()
+        framed_client = None
+        pending = ""
         while not self.stop_event.is_set():
             try:
-                client, _, message = commands.get(timeout=0.1)
+                client, address, message = commands.get(timeout=0.1)
             except Empty:
                 continue
-            for command in message.strip().split("\n"):
+            if client not in self.tcp_server.command_server.client_sockets:
+                continue
+            if client is not framed_client and "@" in message:
+                # Scouty's first @ command opts this connection into newline framing.
+                # Older clients can still send individual commands without a final newline.
+                legacy, _, rest = message.partition("@")
+                for command in legacy.strip().split("\n"):
+                    if command:
+                        self.handle_command(command, client)
+                framed_client = client
+                pending = ""
+                message = "@" + rest
+            if client is framed_client:
+                lines = (pending + message).split("\n")
+                pending = lines.pop()
+                if len(pending) > 1024 or any(len(line) > 1024 for line in lines):
+                    pending = ""
+                    self.tcp_server.command_server.shutdown_client(client)
+                    continue
+            else:
+                lines = message.strip().split("\n")
+            for command in lines:
                 if self.stop_event.is_set():
                     return
                 if client not in self.tcp_server.command_server.client_sockets:
                     break
-                self.handle_command(command, client)
+                if command == "@DRIVE?":
+                    self.tcp_server.send_data_to_command_client("@DRIVE#OK\n", address)
+                elif command.startswith("@DRIVE#"):
+                    self.handle_drive(command, client)
+                else:
+                    self.handle_command(command, client)
+
+    def expire_drive(self, now):
+        """Called with motion_lock held."""
+        if self.drive_client is None or now < self.drive_deadline:
+            return
+        client = self.drive_client
+        self.drive_client = None
+        self.expired_drive_client = client
+        self.car.motor.set_motor_model(0, 0, 0, 0)
+        # Discard delayed refreshes and require a fresh connection and press.
+        self.tcp_server.command_server.shutdown_client(client)
+        logging.warning("Drive updates expired; car stopped")
+
+    def handle_drive(self, command, client):
+        fields = command.split("#")
+        if len(fields) != 3:
+            return
+        try:
+            left, right = map(int, fields[1:])
+        except ValueError:
+            return
+        # Fixed wheels need more duty to pivot against tire scrub.
+        duty_limit = 1500 if left == -right else 1000
+        if max(abs(left), abs(right)) > duty_limit:
+            return
+        with self.motion_lock:
+            now = time.monotonic()
+            self.expire_drive(now)
+            if (client is self.expired_drive_client or
+                    client not in self.tcp_server.command_server.client_sockets):
+                return
+            self.drive(self.command.CMD_MOTOR, (left, left, right, right))
+            self.drive_client = client if left or right else None
+            self.drive_deadline = now + 0.4
 
     def handle_command(self, msg, client):
         self.cmd_parse.parse(msg)
@@ -169,8 +236,10 @@ class CarServer:
                      self.command.CMD_CAR_ROTATE, self.command.CMD_MODE):
             with self.motion_lock:
                 # Recheck after acquiring the lock. A queued command can outlive its socket.
-                if client not in self.tcp_server.command_server.client_sockets:
+                if (client is self.expired_drive_client or
+                        client not in self.tcp_server.command_server.client_sockets):
                     return
+                self.drive_client = None
                 if cmd == self.command.CMD_MODE:
                     if values and values[0] in range(4):
                         self.stop_rotation()
@@ -207,6 +276,7 @@ class CarServer:
     def run_car(self):
         while not self.stop_event.is_set():
             with self.motion_lock:
+                self.expire_drive(time.monotonic())
                 mode = self.car_mode
                 if mode == 2:
                     self.car.mode_light()
