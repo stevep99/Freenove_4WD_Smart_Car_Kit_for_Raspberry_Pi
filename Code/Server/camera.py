@@ -63,6 +63,24 @@ class Camera:
             self.camera.start_recording(encoder, output)   # Start recording or streaming
             self.streaming = True                          # Set the streaming flag to True
 
+    def capture_photo(self) -> bytes:
+        """Called under the server camera lock with the stream running."""
+        config = self.camera.create_still_configuration(
+            main={"size": self.camera.sensor_resolution}, transform=self.transform
+        )
+        output = io.BytesIO()
+        self.camera.stop_recording()
+        self.streaming = False
+        try:
+            self.camera.configure(config)
+            self.camera.options["quality"] = 93
+            self.camera.start()
+            time.sleep(0.35)  # Let exposure settle after the sensor mode change.
+            self.camera.capture_file(output, format="jpeg")
+            return output.getvalue()
+        finally:
+            self.start_stream()
+
     def stop_stream(self) -> None:
         """Stop the video stream or recording."""
         if self.streaming:

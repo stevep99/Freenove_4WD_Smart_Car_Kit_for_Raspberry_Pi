@@ -4,6 +4,7 @@ import logging
 import math
 from queue import Empty, Queue
 import signal
+import socket
 import struct
 import threading
 import time
@@ -18,6 +19,9 @@ class CarServer:
     def __init__(self):
         self.stop_event = threading.Event()
         self.motion_lock = threading.Lock()
+        self.camera_lock = threading.Lock()
+        self.moving = False
+        self.capturing = False
         self.worker_failed = False
         self.workers = []
         self.rotation_stop = threading.Event()
@@ -57,12 +61,13 @@ class CarServer:
         resources.callback(self.stop_workers)
         for name, target in (
             ("command", self.receive_commands),
+            ("photo", self.serve_photos),
             ("video", self.send_video),
             ("car", self.run_car),
             ("LED", self.run_led),
         ):
             self.workers.append(self.start_worker(name, target))
-        logging.info("Car server ready on %s (command 5000, video 8000)", self.tcp_server.ip_address)
+        logging.info("Car server ready on %s (command 5000, video 8000, photo 8001)", self.tcp_server.ip_address)
 
     def start_worker(self, name, target, *args):
         def run():
@@ -98,6 +103,7 @@ class CarServer:
             self.car_mode = 1
             self.stop_rotation()
             self.car.motor.set_motor_model(0, 0, 0, 0)
+            self.moving = False
         logging.info("Command client disconnected; car stopped")
 
     def send_sonic_data(self):
@@ -184,6 +190,7 @@ class CarServer:
         self.drive_client = None
         self.expired_drive_client = client
         self.car.motor.set_motor_model(0, 0, 0, 0)
+        self.moving = False
         # Discard delayed refreshes and require a fresh connection and press.
         self.tcp_server.command_server.shutdown_client(client)
         logging.warning("Drive updates expired; car stopped")
@@ -204,6 +211,8 @@ class CarServer:
             self.expire_drive(now)
             if (client is self.expired_drive_client or
                     client not in self.tcp_server.command_server.client_sockets):
+                return
+            if self.capturing and (left or right):
                 return
             self.drive(self.command.CMD_MOTOR, (left, left, right, right))
             self.drive_client = client if left or right else None
@@ -238,6 +247,12 @@ class CarServer:
                 if (client is self.expired_drive_client or
                         client not in self.tcp_server.command_server.client_sockets):
                     return
+                if self.capturing:
+                    if cmd == self.command.CMD_MODE:
+                        if not values or values[0] != 0:
+                            return
+                    elif cmd != self.command.CMD_MOTOR or any(values[:4]):
+                        return
                 self.drive_client = None
                 if cmd == self.command.CMD_MODE:
                     if values and values[0] in range(4):
@@ -245,11 +260,13 @@ class CarServer:
                         self.car_mode = values[0] + 1
                         if self.car_mode == 1:
                             self.car.motor.set_motor_model(0, 0, 0, 0)
+                            self.moving = False
                 elif len(values) >= 4 and None not in values[:4]:
                     self.drive(cmd, values[:4])
 
     def drive(self, cmd, duty):
         self.car_mode = 1
+        self.moving = any(duty)
         if cmd == self.command.CMD_CAR_ROTATE and duty[3] != 0:
             if self.rotation_thread is None and not self.stop_event.is_set():
                 self.rotation_stop.clear()
@@ -289,19 +306,68 @@ class CarServer:
                 self.send_sonic_data()
             self.stop_event.wait(0.01)
 
+    def take_photo(self, host):
+        with self.camera_lock:
+            servers = (self.tcp_server.command_server, self.tcp_server.video_server)
+            if not self.camera.streaming or not all(
+                any(addr[0] == host for addr in list(server.client_sockets.values()))
+                for server in servers
+            ):
+                return b""
+            with self.motion_lock:
+                if self.car_mode != 1 or self.moving or self.rotation_thread is not None:
+                    return b""
+                self.capturing = True
+            try:
+                return self.camera.capture_photo()
+            except Exception:
+                logging.exception("Photo capture failed")
+                return b""
+            finally:
+                with self.motion_lock:
+                    self.capturing = False
+
+    def serve_photos(self, port=8001):
+        with socket.create_server((self.tcp_server.ip_address, port), backlog=1) as listener:
+            listener.settimeout(0.2)
+            while not self.stop_event.is_set():
+                try:
+                    client, address = listener.accept()
+                except socket.timeout:
+                    continue
+                with client:
+                    try:
+                        client.settimeout(2)
+                        with client.makefile("rb") as request:
+                            command = request.readline(6)
+                        if command != b"PHOTO\n":
+                            continue
+                        jpeg = self.take_photo(address[0])
+                        client.settimeout(10)
+                        client.sendall(struct.pack("<I", len(jpeg)))
+                        client.sendall(jpeg)
+                    except OSError as exc:
+                        logging.warning("Photo transfer failed: %s", exc)
+
     def send_video(self):
         while not self.stop_event.is_set():
             if not self.tcp_server.is_video_server_connected():
                 self.stop_event.wait(0.1)
                 continue
-            self.camera.start_stream()
+            with self.camera_lock:
+                self.camera.start_stream()
             try:
                 while not self.stop_event.is_set() and self.tcp_server.is_video_server_connected():
+                    if not self.camera.streaming:
+                        with self.camera_lock:
+                            if not self.camera.streaming:
+                                self.camera.start_stream()
                     frame = self.camera.get_frame(timeout=0.1)
                     if frame:
                         self.tcp_server.send_data_to_video_client(struct.pack('<I', len(frame)) + frame)
             finally:
-                self.camera.stop_stream()
+                with self.camera_lock:
+                    self.camera.stop_stream()
 
     def run_led(self):
         animations = {
