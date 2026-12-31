@@ -196,9 +196,8 @@ class CarServer:
             left, right = map(int, fields[1:])
         except ValueError:
             return
-        # Fixed wheels need more duty to pivot against tire scrub.
-        duty_limit = 1500 if left == -right else 1000
-        if max(abs(left), abs(right)) > duty_limit:
+        # Limit each Drive input before the motor command scaling.
+        if max(abs(left), abs(right)) > 2000:
             return
         with self.motion_lock:
             now = time.monotonic()
