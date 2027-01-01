@@ -98,6 +98,7 @@ class CarServer:
 
     def on_command_disconnect(self):
         with self.motion_lock:
+            self.queue_led.put(self.command.CMD_LED_MOD + "#0")
             self.drive_client = None
             self.expired_drive_client = None
             self.car_mode = 1
@@ -224,7 +225,10 @@ class CarServer:
         values = self.cmd_parse.int_parameter
         logging.debug("Command %s", msg)
         if cmd in (self.command.CMD_LED, self.command.CMD_LED_MOD):
-            self.queue_led.put(msg)
+            # Order the last accepted LED command before disconnect's Off.
+            with self.motion_lock:
+                if client in self.tcp_server.command_server.client_sockets:
+                    self.queue_led.put(msg)
         elif cmd == self.command.CMD_SONIC:
             self.send_sonic_data()
         elif cmd == self.command.CMD_LIGHT:

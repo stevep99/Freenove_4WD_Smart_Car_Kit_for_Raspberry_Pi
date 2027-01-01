@@ -23,6 +23,10 @@ Run `python3 -m compileall -q Code/Server Code/Client` from the repository root 
 
 Recent commits use short subjects such as `Update server.py`. Use a concise subject that identifies the change. In pull requests, summarize the behavior change, link related issues when available, and describe how you tested it. Include the Pi model, board revision, and wheel type for hardware changes, and screenshots for visible UI changes.
 
+## Scouty lights
+
+The command socket uses Linux TCP keepalive to detect idle link loss. Disconnect queues CMD_LED_MOD#0 after accepted lighting commands under motion_lock. Run python3 -m unittest test_lights in Code/Server for hardware-free coverage.
+
 ## Scouty photos
 
 The headless server also listens on TCP 8001. On a trusted LAN, the active command and preview client can send `PHOTO\n` while stationary and read a little-endian uint32 length followed by a native-resolution JPEG (zero length on refusal or capture failure). IP matching is not authentication. Camera.capture_photo temporarily stops recording, captures in memory at quality 93 and restarts the preview. Run `python3 -m unittest test_photo` in Code/Server for hardware-free tests.

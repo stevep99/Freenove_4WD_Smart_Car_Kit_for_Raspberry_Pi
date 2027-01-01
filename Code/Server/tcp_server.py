@@ -50,6 +50,12 @@ class TCPServer:
                 if s == self.server_socket and self.active_connections < self.max_clients:
                     # Accept a new connection if the maximum number of clients is not reached
                     client_socket, client_address = s.accept()
+                    if self.on_disconnect is not None:
+                        # Detect silent Wi-Fi loss even while the command stream is idle.
+                        client_socket.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+                        client_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 10)
+                        client_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 3)
+                        client_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 3)
                     client_socket.setblocking(0)
                     self.client_sockets[client_socket] = client_address
                     self.active_connections += 1
